@@ -14,7 +14,7 @@ const CLOSED_STATUSES = [
 ];
 
 // SRS 5.2 — a lead whose owner hasn't logged a call/WhatsApp (the "valid
-// first action") within 15 minutes of assignment gets automatically handed
+// first action") within SLA_MINUTES of assignment gets automatically handed
 // to the next eligible salesperson, and the previous owner + Super Admin
 // both see it in the lead's timeline.
 const checkSlaBreaches = async () => {
@@ -61,7 +61,7 @@ const checkSlaBreaches = async () => {
       currentLead.assignedTo = nextOwner._id;
       currentLead.assignedAt = now;
       currentLead.slaDeadline = new Date(now.getTime() + SLA_MINUTES * 60 * 1000);
-      currentLead.slaBreached = false; // reset for the NEW owner's fresh 15-minute window
+      currentLead.slaBreached = false; // reset for the NEW owner's fresh SLA window
       currentLead.slaBreachCount += 1; // but the lifetime count keeps climbing
       currentLead.firstActionAt = null;
       await currentLead.save();
@@ -86,7 +86,7 @@ const checkSlaBreaches = async () => {
 };
 
 const startSlaWatcher = () => {
-  // Every minute — the SLA window is 15 minutes, so this is frequent enough
+  // Every minute — far shorter than the SLA window, so this is frequent enough
   // that a breach is caught within ~60s of actually happening.
   cron.schedule('* * * * *', () => {
     checkSlaBreaches().catch((err) => console.error('slaWatcher run failed:', err));

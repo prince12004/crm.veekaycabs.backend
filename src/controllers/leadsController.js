@@ -2,10 +2,9 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const CrmUser = require('../models/CrmUser');
 const { MainUser, MainBooking } = require('../models/MainSiteRefs');
-const { autoAssignLead } = require('../services/assignmentService');
+const { autoAssignLead, SLA_MINUTES } = require('../services/assignmentService');
 const { notifyAdminLeadInterested } = require('../services/whatsapp');
-
-const SLA_MINUTES = 15;
+const { isAllowedLeadType } = require('./leadTypesController');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -15,13 +14,21 @@ const generateLeadCode = async () => {
 const log = (leadId, type, { message, meta, by } = {}) =>
   LeadActivity.create({ leadId, type, message, meta, by }).catch((e) => console.error('leadActivity log failed:', e));
 
+const escapeRegex = (value) => value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Lost leads live in their own Super Admin-only section, so every other
+// list and count leaves them out.
+const ACTIVE_LEAD = { isDeleted: { $ne: true }, status: { $ne: 'Lost' } };
+
 // GET /api/leads — Super Admin sees everything (with filters); a
 // salesperson only ever sees their own assigned leads, regardless of any
 // assignedTo filter they try to pass — enforced server-side, not just hidden in the UI.
 const getAllLeads = async (req, res) => {
   try {
-    const { status, source, search, page = 1, limit = 20, assignedTo, followUpDue } = req.query;
-    const filter = { isDeleted: { $ne: true } };
+    const {
+      status, source, search, page = 1, limit = 20, assignedTo, followUpDue, contacted, slaBreached, leadType,
+    } = req.query;
+    const filter = { ...ACTIVE_LEAD };
 
     if (req.crmUser.role === 'salesperson') {
       filter.assignedTo = req.crmUser._id;
@@ -29,12 +36,15 @@ const getAllLeads = async (req, res) => {
       filter.assignedTo = assignedTo === 'unassigned' ? null : assignedTo;
     }
 
-    if (status) filter.status = status;
+    if (status && status !== 'Lost') filter.status = status;
     if (source) filter.source = source;
+    if (leadType) filter.leadType = leadType === 'none' ? { $in: [null, ''] } : leadType;
     if (followUpDue === 'true') filter.nextFollowUpAt = { $lte: new Date() };
+    if (contacted === 'true') filter.firstActionAt = { $ne: null };
+    if (slaBreached === 'true') filter.slaBreachCount = { $gt: 0 };
     if (search) {
-      const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ name: regex }, { mobile: regex }, { leadCode: regex }, { email: regex }];
+      const regex = new RegExp(escapeRegex(search), 'i');
+      filter.$or = [{ name: regex }, { mobile: regex }, { leadCode: regex }, { email: regex }, { leadType: regex }];
     }
 
     const parsedLimit = Math.max(parseInt(limit) || 20, 1);
@@ -63,11 +73,13 @@ const getAllLeads = async (req, res) => {
 };
 
 // GET /api/leads/stats — dashboard KPI cards (SRS section 8), scoped the
-// same way as the list (salesperson sees only their own numbers).
+// same way as the list (salesperson sees only their own numbers). Each card
+// counts exactly what its Leads link shows; Lost is Super Admin only.
 const getStats = async (req, res) => {
   try {
-    const base = { isDeleted: { $ne: true } };
-    if (req.crmUser.role === 'salesperson') base.assignedTo = req.crmUser._id;
+    const base = { ...ACTIVE_LEAD };
+    const isSuperAdmin = req.crmUser.role === 'super_admin';
+    if (!isSuperAdmin) base.assignedTo = req.crmUser._id;
 
     const [total, newLeads, contacted, interested, followUpsDue, slaBreaches, booked, lost] = await Promise.all([
       Lead.countDocuments(base),
@@ -77,7 +89,7 @@ const getStats = async (req, res) => {
       Lead.countDocuments({ ...base, nextFollowUpAt: { $lte: new Date() } }),
       Lead.countDocuments({ ...base, slaBreachCount: { $gt: 0 } }),
       Lead.countDocuments({ ...base, status: 'Booking Confirmed' }),
-      Lead.countDocuments({ ...base, status: { $in: ['Lost', 'Not Interested'] } }),
+      isSuperAdmin ? Lead.countDocuments({ isDeleted: { $ne: true }, status: 'Lost' }) : null,
     ]);
 
     return res.json({
@@ -100,6 +112,9 @@ const getLeadById = async (req, res) => {
 
     if (req.crmUser.role === 'salesperson' && String(lead.assignedTo?._id) !== String(req.crmUser._id)) {
       return res.status(403).json({ success: false, message: 'This lead is not assigned to you' });
+    }
+    if (req.crmUser.role !== 'super_admin' && lead.status === 'Lost') {
+      return res.status(403).json({ success: false, message: 'Lost leads are managed by Super Admin' });
     }
 
     const [activities, otherLeads, mainUser] = await Promise.all([
@@ -134,11 +149,14 @@ const createLead = async (req, res) => {
     const {
       name, mobile, alternateMobile, email, source, campaign, utm,
       pickupLocation, dropLocation, travelDate, travelTime, vehicleRequirement,
-      passengers, priority, notes,
+      passengers, priority, notes, leadType,
     } = req.body;
 
     if (!name || !mobile) {
       return res.status(400).json({ success: false, message: 'Name and mobile are required' });
+    }
+    if (!(await isAllowedLeadType(leadType))) {
+      return res.status(400).json({ success: false, message: 'Pick a lead type from the list' });
     }
 
     // Flag (never silently drop) duplicate submissions from the same number.
@@ -154,6 +172,7 @@ const createLead = async (req, res) => {
       travelTime, vehicleRequirement, passengers,
       priority: priority || 'Normal',
       notes,
+      leadType,
       isDuplicate: !!duplicateOf,
       duplicateOfLead: duplicateOf?._id,
       createdBy: req.crmUser._id,
@@ -186,11 +205,20 @@ const updateLead = async (req, res) => {
     if (req.crmUser.role === 'salesperson' && String(lead.assignedTo) !== String(req.crmUser._id)) {
       return res.status(403).json({ success: false, message: 'This lead is not assigned to you' });
     }
+    if (req.crmUser.role !== 'super_admin' && lead.status === 'Lost') {
+      return res.status(403).json({ success: false, message: 'Lost leads are managed by Super Admin' });
+    }
+    if (req.body.status && req.body.status !== lead.status && !Lead.ACTIVE_STATUSES.includes(req.body.status)) {
+      return res.status(400).json({ success: false, message: `"${req.body.status}" is no longer used. Please pick another status.` });
+    }
+    if (req.body.leadType !== undefined && !(await isAllowedLeadType(req.body.leadType, lead.leadType))) {
+      return res.status(400).json({ success: false, message: 'Pick a lead type from the list' });
+    }
 
     const editable = [
       'name', 'mobile', 'alternateMobile', 'email', 'pickupLocation', 'dropLocation',
       'travelDate', 'travelTime', 'vehicleRequirement', 'passengers', 'priority',
-      'notes', 'nextFollowUpAt', 'bookingReference', 'reason',
+      'notes', 'nextFollowUpAt', 'bookingReference', 'reason', 'leadType',
     ];
     editable.forEach((f) => { if (req.body[f] !== undefined) lead[f] = req.body[f]; });
 
@@ -262,8 +290,7 @@ const updateLead = async (req, res) => {
 };
 
 // PATCH /api/leads/:id/assign — Super Admin manual assignment/reassignment.
-// Starts (or restarts) the 15-minute SLA clock (automation that watches
-// this deadline is Phase 3 — the field is tracked from day one either way).
+// Starts (or restarts) the SLA clock, which jobs/slaWatcher.js enforces.
 const assignLead = async (req, res) => {
   try {
     const { assignedTo } = req.body;
@@ -320,6 +347,9 @@ const addActivity = async (req, res) => {
     if (req.crmUser.role === 'salesperson' && String(lead.assignedTo) !== String(req.crmUser._id)) {
       return res.status(403).json({ success: false, message: 'This lead is not assigned to you' });
     }
+    if (req.crmUser.role !== 'super_admin' && lead.status === 'Lost') {
+      return res.status(403).json({ success: false, message: 'Lost leads are managed by Super Admin' });
+    }
 
     if ((type === 'call' || type === 'whatsapp') && !lead.firstActionAt) {
       lead.firstActionAt = new Date();
@@ -336,4 +366,63 @@ const addActivity = async (req, res) => {
   }
 };
 
-module.exports = { getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity };
+// GET /api/leads/lost — Super Admin's Lost Leads section. Moving a lead in or
+// out is an ordinary status change (PUT /api/leads/:id); when and by whom it
+// was lost come from that status change in the activity log.
+const getLostLeads = async (req, res) => {
+  try {
+    const { search, source, leadType, page = 1, limit = 20 } = req.query;
+    const filter = { isDeleted: { $ne: true }, status: 'Lost' };
+    if (source) filter.source = source;
+    if (leadType) filter.leadType = leadType === 'none' ? { $in: [null, ''] } : leadType;
+    if (search) {
+      const regex = new RegExp(escapeRegex(search), 'i');
+      filter.$or = [{ name: regex }, { mobile: regex }, { leadCode: regex }, { reason: regex }, { leadType: regex }];
+    }
+
+    const parsedLimit = Math.max(parseInt(limit) || 20, 1);
+    const parsedPage = Math.max(parseInt(page) || 1, 1);
+    const monthStart = new Date();
+    monthStart.setDate(1);
+    monthStart.setHours(0, 0, 0, 0);
+
+    const [total, leads, allLost, lostThisMonth, restoredThisMonth] = await Promise.all([
+      Lead.countDocuments(filter),
+      Lead.find(filter)
+        .populate('assignedTo', 'name')
+        .sort({ updatedAt: -1 })
+        .skip((parsedPage - 1) * parsedLimit)
+        .limit(parsedLimit),
+      Lead.countDocuments({ isDeleted: { $ne: true }, status: 'Lost' }),
+      LeadActivity.countDocuments({ type: 'status_change', 'meta.to': 'Lost', createdAt: { $gte: monthStart } }),
+      LeadActivity.countDocuments({ type: 'status_change', 'meta.from': 'Lost', createdAt: { $gte: monthStart } }),
+    ]);
+
+    const lostEvents = await LeadActivity.find({
+      leadId: { $in: leads.map((l) => l._id) }, type: 'status_change', 'meta.to': 'Lost',
+    }).populate('by', 'name').sort({ createdAt: -1 });
+    const latestByLead = new Map();
+    lostEvents.forEach((a) => { if (!latestByLead.has(String(a.leadId))) latestByLead.set(String(a.leadId), a); });
+
+    const data = leads.map((l) => {
+      const event = latestByLead.get(String(l._id));
+      return { ...l.toObject(), lostAt: event?.createdAt || l.updatedAt, lostBy: event?.by?.name || null };
+    });
+
+    return res.json({
+      success: true,
+      data,
+      total,
+      page: parsedPage,
+      pages: Math.max(Math.ceil(total / parsedLimit), 1),
+      summary: { total: allLost, lostThisMonth, restoredThisMonth },
+    });
+  } catch (error) {
+    console.error('crm getLostLeads error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load lost leads' });
+  }
+};
+
+module.exports = {
+  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads,
+};

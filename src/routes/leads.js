@@ -1,13 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const {
-  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity,
+  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads,
 } = require('../controllers/leadsController');
 const { protect, superAdminOnly } = require('../middleware/auth');
 
 router.use(protect);
 
 router.get('/stats', getStats);
+router.get('/lost', superAdminOnly, getLostLeads);
 router.get('/', getAllLeads);
 router.post('/', createLead);
 router.get('/:id', getLeadById);

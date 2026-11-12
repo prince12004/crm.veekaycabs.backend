@@ -5,6 +5,7 @@ const morgan = require('morgan');
 const authRoutes = require('./routes/auth');
 const usersRoutes = require('./routes/users');
 const leadsRoutes = require('./routes/leads');
+const leadTypesRoutes = require('./routes/leadTypes');
 const publicLeadsRoutes = require('./routes/publicLeads');
 const webhookRoutes = require('./routes/webhooks');
 
@@ -43,6 +44,7 @@ app.get('/health', (req, res) => res.json({ success: true, service: 'veekay-crm-
 app.use('/api/auth', authRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/leads', leadsRoutes);
+app.use('/api/lead-types', leadTypesRoutes);
 app.use('/api/public/leads', publicLeadsRoutes);
 app.use('/api/webhooks', webhookRoutes);
 

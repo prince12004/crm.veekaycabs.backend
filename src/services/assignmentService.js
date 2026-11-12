@@ -1,7 +1,8 @@
 const CrmUser = require('../models/CrmUser');
 const LeadActivity = require('../models/LeadActivity');
 
-const SLA_MINUTES = 15;
+// Time a salesperson has to log a call or WhatsApp before the lead moves on.
+const SLA_MINUTES = 30;
 
 // Round Robin: whichever active salesperson has gone longest without a new
 // lead (lastAssignedAt oldest/null first) gets the next one. `excludeId`

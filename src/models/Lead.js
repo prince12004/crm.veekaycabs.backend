@@ -8,6 +8,13 @@ const LEAD_STATUSES = [
   'Lost', 'Cancelled',
 ];
 
+// Statuses still offered when changing a lead. The others stay valid so leads
+// already in them keep working, but nothing new can be moved into them.
+const ACTIVE_STATUSES = [
+  'New', 'Assigned', 'Contacted', 'Interested', 'Follow-up', 'Quotation Sent',
+  'Booking Confirmed', 'No Response', 'Not Interested', 'Price Issue', 'Lost',
+];
+
 const LEAD_SOURCES = ['Meta Ads', 'Google Ads', 'SEO/Organic', 'Website', 'WhatsApp', 'Phone Call', 'JustDial', 'Referral', 'Manual'];
 
 // A salesperson marking a lead with one of these hands it to Super Admin
@@ -45,13 +52,15 @@ const LeadSchema = new mongoose.Schema({
   passengers: { type: Number },
 
   status: { type: String, enum: LEAD_STATUSES, default: 'New' },
+  // A category name from crm_lead_types, set by the lead's salesperson or Super Admin.
+  leadType: { type: String, trim: true, maxlength: 60 },
   priority: { type: String, enum: ['Low', 'Normal', 'High'], default: 'Normal' },
   reason: { type: String, trim: true }, // required when status is Not Interested/Lost
   notes: { type: String, trim: true },
 
   assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: 'CrmUser' },
   assignedAt: { type: Date },
-  slaDeadline: { type: Date }, // assignedAt + 15 min, cleared once first valid action is logged
+  slaDeadline: { type: Date }, // assignedAt + SLA_MINUTES, cleared once first valid action is logged
   slaBreached: { type: Boolean, default: false }, // true for the CURRENT owner only — reset on reassignment
   slaBreachCount: { type: Number, default: 0 }, // lifetime count, never reset — what reports/escalation key off
   firstActionAt: { type: Date },
@@ -78,6 +87,7 @@ LeadSchema.index({ nextFollowUpAt: 1 });
 LeadSchema.index({ slaDeadline: 1, slaBreached: 1 });
 
 LeadSchema.statics.STATUSES = LEAD_STATUSES;
+LeadSchema.statics.ACTIVE_STATUSES = ACTIVE_STATUSES;
 LeadSchema.statics.SOURCES = LEAD_SOURCES;
 LeadSchema.statics.REASON_REQUIRED_STATUSES = REASON_REQUIRED_STATUSES;
 LeadSchema.statics.ESCALATION_STATUSES = ESCALATION_STATUSES;
