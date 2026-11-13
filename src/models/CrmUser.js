@@ -22,6 +22,18 @@ const CrmUserSchema = new mongoose.Schema({
   // is what "longest" is measured against. Bumped every time a lead lands
   // on them, whether by auto-assignment or a manual/reassignment pick.
   lastAssignedAt: { type: Date },
+  // Live availability, kept up to date by the browser's heartbeat and
+  // services/presenceService.js. Only online, available salespersons who were
+  // recently active receive new leads.
+  presence: {
+    online: { type: Boolean, default: false },
+    sessionId: { type: String }, // every token issued while online carries it; cleared on logout
+    availability: { type: String, enum: ['available', 'busy'], default: 'available' },
+    lastActiveAt: { type: Date }, // last mouse, keyboard, click or touch
+    lastSeenAt: { type: Date }, // last heartbeat, active or not
+    loggedOutAt: { type: Date },
+    logoutReason: { type: String, enum: ['manual', 'inactive', 'closed', 'deactivated'] },
+  },
 }, { timestamps: true });
 
 module.exports = mongoose.model('CrmUser', CrmUserSchema, 'crm_users');

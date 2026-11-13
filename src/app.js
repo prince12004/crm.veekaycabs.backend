@@ -6,6 +6,7 @@ const authRoutes = require('./routes/auth');
 const usersRoutes = require('./routes/users');
 const leadsRoutes = require('./routes/leads');
 const leadTypesRoutes = require('./routes/leadTypes');
+const presenceRoutes = require('./routes/presence');
 const publicLeadsRoutes = require('./routes/publicLeads');
 const webhookRoutes = require('./routes/webhooks');
 
@@ -45,6 +46,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/leads', leadsRoutes);
 app.use('/api/lead-types', leadTypesRoutes);
+app.use('/api/presence', presenceRoutes);
 app.use('/api/public/leads', publicLeadsRoutes);
 app.use('/api/webhooks', webhookRoutes);
 

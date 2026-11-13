@@ -1,9 +1,12 @@
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const CrmUser = require('../models/CrmUser');
+const { startSession, endSession } = require('../services/presenceService');
 
-const signToken = (user) =>
-  jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, {
+// `sid` ties the token to the current CRM session, so a salesperson signed
+// out for inactivity can't keep using an old token.
+const signToken = (user, sid) =>
+  jwt.sign({ id: user._id, role: user.role, sid }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
   });
 
@@ -25,10 +28,8 @@ const login = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid credentials' });
     }
 
-    user.lastLoginAt = new Date();
-    await user.save();
-
-    const token = signToken(user);
+    const sid = await startSession(user);
+    const token = signToken(user, sid);
     return res.json({
       success: true,
       data: {
@@ -42,10 +43,26 @@ const login = async (req, res) => {
   }
 };
 
-// GET /api/auth/me
-const me = async (req, res) => {
-  const { _id, name, email, mobile, role, isActive } = req.crmUser;
-  return res.json({ success: true, data: { id: _id, name, email, mobile, role, isActive } });
+// POST /api/auth/logout { reason } — reason is 'inactive' when the browser's
+// idle timer signs the user out, otherwise a normal sign out.
+const logout = async (req, res) => {
+  try {
+    const reason = req.body?.reason === 'inactive' ? 'inactive' : 'manual';
+    const moved = await endSession(req.crmUser, reason);
+    return res.json({ success: true, data: { leadsReassigned: moved } });
+  } catch (error) {
+    console.error('crm logout error:', error);
+    return res.status(500).json({ success: false, message: 'Logout failed' });
+  }
 };
 
-module.exports = { login, me };
+// GET /api/auth/me
+const me = async (req, res) => {
+  const { _id, name, email, mobile, role, isActive, presence } = req.crmUser;
+  return res.json({
+    success: true,
+    data: { id: _id, name, email, mobile, role, isActive, availability: presence?.availability || 'available' },
+  });
+};
+
+module.exports = { login, logout, me };

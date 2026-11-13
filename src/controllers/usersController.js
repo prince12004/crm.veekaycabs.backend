@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const CrmUser = require('../models/CrmUser');
 const Lead = require('../models/Lead');
+const { endSession } = require('../services/presenceService');
 
 // GET /api/users — list all CRM users (Super Admin only)
 const getAllUsers = async (req, res) => {
@@ -77,6 +78,7 @@ const toggleUser = async (req, res) => {
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
     user.isActive = !user.isActive;
     await user.save();
+    if (!user.isActive) await endSession(user, 'deactivated');
     return res.json({ success: true, data: user });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Failed to update status' });

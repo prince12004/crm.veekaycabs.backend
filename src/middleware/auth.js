@@ -14,6 +14,11 @@ const protect = async (req, res, next) => {
     if (!user || !user.isActive) {
       return res.status(401).json({ success: false, message: 'Account not found or deactivated' });
     }
+    // A salesperson's token only works for the session it was issued in; once
+    // signed out (by hand, for inactivity or by the presence watcher) it's dead.
+    if (user.role === 'salesperson' && (!user.presence?.online || decoded.sid !== user.presence.sessionId)) {
+      return res.status(401).json({ success: false, message: 'Your session has ended. Please sign in again.' });
+    }
     req.crmUser = user;
     next();
   } catch (error) {
