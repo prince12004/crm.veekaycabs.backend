@@ -4,6 +4,26 @@ const LeadActivity = require('../models/LeadActivity');
 const { claimWaitingLeads, statusOf, UNTOUCHED_OPEN_LEAD } = require('../services/presenceService');
 const { pickNextSalesperson, IDLE_LOGOUT_MINUTES } = require('../services/assignmentService');
 
+const MISSED_WINDOW_DAYS = 7;
+const MISSED_CACHE_MS = 60 * 1000;
+let missedCache = { at: 0, byPerson: new Map() };
+
+// Distinct leads whose SLA ran out while with each salesperson in the window.
+// The activity log holds one entry per SLA hand-off (hundreds of thousands from
+// the old rotation), so this is counted per lead and reused for a minute
+// rather than recomputed on every 10-second poll.
+const missedByPerson = async () => {
+  if (Date.now() - missedCache.at < MISSED_CACHE_MS) return missedCache.byPerson;
+  const since = new Date(Date.now() - MISSED_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  const rows = await LeadActivity.aggregate([
+    { $match: { type: 'reassignment', 'meta.reason': 'SLA Breach', createdAt: { $gte: since } } },
+    { $group: { _id: { from: '$meta.from', lead: '$leadId' } } },
+    { $group: { _id: '$_id.from', missed: { $sum: 1 } } },
+  ]);
+  missedCache = { at: Date.now(), byPerson: new Map(rows.map((r) => [String(r._id), r.missed])) };
+  return missedCache.byPerson;
+};
+
 // POST /api/presence/heartbeat { active } — sent by the open CRM every 30s.
 // `active` is whether the user touched mouse/keyboard since the last one.
 const heartbeat = async (req, res) => {
@@ -49,7 +69,7 @@ const getTeamActivity = async (req, res) => {
     ]);
     const ids = people.map((p) => p._id);
 
-    const [leadCounts, missed] = await Promise.all([
+    const [leadCounts, missedBy] = await Promise.all([
       Lead.aggregate([
         { $match: { isDeleted: { $ne: true }, assignedTo: { $in: ids }, status: { $ne: 'Lost' } } },
         {
@@ -62,14 +82,9 @@ const getTeamActivity = async (req, res) => {
           },
         },
       ]),
-      // Leads taken off this person because the SLA ran out on them.
-      LeadActivity.aggregate([
-        { $match: { type: 'reassignment', 'meta.reason': 'SLA Breach', 'meta.from': { $in: ids } } },
-        { $group: { _id: '$meta.from', missed: { $sum: 1 } } },
-      ]),
+      missedByPerson(),
     ]);
     const countsBy = new Map(leadCounts.map((c) => [String(c._id), c]));
-    const missedBy = new Map(missed.map((m) => [String(m._id), m.missed]));
 
     const data = people.map((p) => {
       const c = countsBy.get(String(p._id)) || {};
@@ -96,6 +111,7 @@ const getTeamActivity = async (req, res) => {
       nextSalesperson: next ? { _id: next._id, name: next.name } : null,
       waitingLeads: waiting,
       idleLogoutMinutes: IDLE_LOGOUT_MINUTES,
+      missedWindowDays: MISSED_WINDOW_DAYS,
       serverTime: now,
     });
   } catch (error) {
