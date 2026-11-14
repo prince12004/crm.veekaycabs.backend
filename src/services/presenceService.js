@@ -102,6 +102,7 @@ const WHY = {
   inactive: `was inactive for ${IDLE_LOGOUT_MINUTES} minutes`,
   closed: 'closed the CRM',
   deactivated: 'was deactivated',
+  password_reset: 'had their password reset',
 };
 
 const endSession = async (user, reason) => {

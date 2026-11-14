@@ -50,6 +50,9 @@ const createUser = async (req, res) => {
 const updateUser = async (req, res) => {
   try {
     const { name, mobile, role, password, workingHours } = req.body;
+    if (password !== undefined && String(password).length < 8) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 8 characters' });
+    }
     const update = {};
     if (name !== undefined) update.name = name;
     if (mobile !== undefined) update.mobile = mobile;
@@ -59,6 +62,8 @@ const updateUser = async (req, res) => {
 
     const user = await CrmUser.findByIdAndUpdate(req.params.id, update, { new: true });
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    // A reset password should lock out whoever was signed in with the old one.
+    if (password && String(user._id) !== String(req.crmUser._id)) await endSession(user, 'password_reset');
     return res.json({ success: true, data: user });
   } catch (error) {
     console.error('crm updateUser error:', error);

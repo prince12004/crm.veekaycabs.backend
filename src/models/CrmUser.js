@@ -32,7 +32,7 @@ const CrmUserSchema = new mongoose.Schema({
     lastActiveAt: { type: Date }, // last mouse, keyboard, click or touch
     lastSeenAt: { type: Date }, // last heartbeat, active or not
     loggedOutAt: { type: Date },
-    logoutReason: { type: String, enum: ['manual', 'inactive', 'closed', 'deactivated'] },
+    logoutReason: { type: String, enum: ['manual', 'inactive', 'closed', 'deactivated', 'password_reset'] },
   },
 }, { timestamps: true });
 
