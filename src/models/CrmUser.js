@@ -32,8 +32,12 @@ const CrmUserSchema = new mongoose.Schema({
     lastActiveAt: { type: Date }, // last mouse, keyboard, click or touch
     lastSeenAt: { type: Date }, // last heartbeat, active or not
     loggedOutAt: { type: Date },
+    idleSince: { type: Date }, // set while heartbeats report no interaction
     logoutReason: { type: String, enum: ['manual', 'inactive', 'closed', 'deactivated', 'password_reset'] },
   },
+  // Daily attendance and activity, keyed by IST date ("2026-11-25"), filled by
+  // services/activityLog.js. Not loaded unless asked for (.select('+activity')).
+  activity: { type: mongoose.Schema.Types.Mixed, default: {}, select: false },
 }, { timestamps: true });
 
 module.exports = mongoose.model('CrmUser', CrmUserSchema, 'crm_users');

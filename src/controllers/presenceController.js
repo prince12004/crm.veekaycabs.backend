@@ -3,6 +3,7 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const { claimWaitingLeads, statusOf, UNTOUCHED_OPEN_LEAD } = require('../services/presenceService');
 const { pickNextSalesperson, IDLE_LOGOUT_MINUTES } = require('../services/assignmentService');
+const { heartbeatUpdate, dayKey, KEEP_DAYS } = require('../services/activityLog');
 
 const MISSED_WINDOW_DAYS = 7;
 const MISSED_CACHE_MS = 60 * 1000;
@@ -28,10 +29,7 @@ const missedByPerson = async () => {
 // `active` is whether the user touched mouse/keyboard since the last one.
 const heartbeat = async (req, res) => {
   try {
-    const now = new Date();
-    const update = { 'presence.lastSeenAt': now };
-    if (req.body.active) update['presence.lastActiveAt'] = now;
-    await CrmUser.updateOne({ _id: req.crmUser._id }, { $set: update });
+    await CrmUser.updateOne({ _id: req.crmUser._id }, heartbeatUpdate(req.crmUser, !!req.body.active));
     return res.json({ success: true, data: { availability: req.crmUser.presence?.availability || 'available' } });
   } catch (error) {
     console.error('crm heartbeat error:', error);
@@ -120,4 +118,100 @@ const getTeamActivity = async (req, res) => {
   }
 };
 
-module.exports = { heartbeat, setAvailability, getTeamActivity };
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Every IST date from `from` to `to` inclusive, at most KEEP_DAYS of them.
+const daysBetween = (from, to) => {
+  const days = [];
+  for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`) && days.length < KEEP_DAYS; t += DAY_MS) {
+    days.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return days;
+};
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const rangeFrom = (query) => {
+  const today = dayKey();
+  const to = DATE_ONLY.test(query.to || '') ? query.to : today;
+  const from = DATE_ONLY.test(query.from || '') ? query.from : to;
+  return from <= to ? { from, to } : { from: to, to: from };
+};
+
+// Pairs login/logout events into sessions; a login with no logout yet is open.
+const sessionsOf = (events = []) => {
+  const sessions = [];
+  [...events].sort((a, b) => new Date(a.at) - new Date(b.at)).forEach((e) => {
+    if (e.type === 'login') sessions.push({ loginAt: e.at, logoutAt: null, reason: null });
+    else {
+      const open = [...sessions].reverse().find((s) => !s.logoutAt);
+      if (open) { open.logoutAt = e.at; open.reason = e.reason || null; } else sessions.push({ loginAt: null, logoutAt: e.at, reason: e.reason || null });
+    }
+  });
+  return sessions;
+};
+
+const dayRow = (date, d = {}) => {
+  const sessions = sessionsOf(d.events);
+  return {
+  date,
+  present: !!d.firstLoginAt,
+  // The day's last session never ended: still signed in (or the day it ran into).
+  signedIn: !!sessions.length && !sessions[sessions.length - 1].logoutAt,
+  firstLoginAt: d.firstLoginAt || null,
+  lastLogoutAt: d.lastLogoutAt || null,
+  activeMs: d.activeMs || 0,
+  idleMs: d.idleMs || 0,
+  sessions,
+  idlePeriods: d.idle || [],
+  };
+};
+
+// GET /api/presence/report?from=YYYY-MM-DD&to=YYYY-MM-DD — attendance and
+// working time per salesperson over a range of IST days.
+const getActivityReport = async (req, res) => {
+  try {
+    const { from, to } = rangeFrom(req.query);
+    const days = daysBetween(from, to);
+    const people = await CrmUser.find({ role: 'salesperson' }).select('+activity').sort({ name: 1 });
+    const data = people.map((p) => {
+      const rows = days.map((d) => dayRow(d, p.activity?.[d]));
+      const present = rows.filter((r) => r.present);
+      return {
+        _id: p._id,
+        name: p.name,
+        email: p.email,
+        isActive: p.isActive,
+        daysPresent: present.length,
+        daysAbsent: rows.length - present.length,
+        activeMs: rows.reduce((s, r) => s + r.activeMs, 0),
+        idleMs: rows.reduce((s, r) => s + r.idleMs, 0),
+        logins: rows.reduce((s, r) => s + r.sessions.filter((x) => x.loginAt).length, 0),
+        firstLoginAt: present[0]?.firstLoginAt || null,
+        lastLogoutAt: [...present].reverse().find((r) => r.lastLogoutAt)?.lastLogoutAt || null,
+        stillSignedIn: !!p.presence?.online && rows[rows.length - 1]?.signedIn,
+        days: rows.map(({ sessions, idlePeriods, ...r }) => r),
+      };
+    });
+    return res.json({ success: true, data, from, to, days });
+  } catch (error) {
+    console.error('crm getActivityReport error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load activity report' });
+  }
+};
+
+// GET /api/presence/history/:id?from=&to= — one salesperson, day by day, with
+// every session and idle period.
+const getActivityHistory = async (req, res) => {
+  try {
+    const { from, to } = rangeFrom(req.query);
+    const person = await CrmUser.findOne({ _id: req.params.id, role: 'salesperson' }).select('+activity');
+    if (!person) return res.status(404).json({ success: false, message: 'Salesperson not found' });
+    const days = daysBetween(from, to).reverse().map((d) => dayRow(d, person.activity?.[d]));
+    return res.json({ success: true, data: { _id: person._id, name: person.name, email: person.email, days }, from, to });
+  } catch (error) {
+    console.error('crm getActivityHistory error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load activity history' });
+  }
+};
+
+module.exports = { heartbeat, setAvailability, getTeamActivity, getActivityReport, getActivityHistory };

@@ -5,6 +5,7 @@ const LeadActivity = require('../models/LeadActivity');
 const {
   pickNextSalesperson, minutesAgo, SLA_MINUTES, IDLE_LOGOUT_MINUTES, HEARTBEAT_STALE_MINUTES,
 } = require('./assignmentService');
+const { recordLogin, recordLogout } = require('./activityLog');
 
 // Shown as Inactive on the admin's Team Activity page before the idle logout.
 const INACTIVE_AFTER_MINUTES = 1;
@@ -85,14 +86,16 @@ const claimWaitingLeads = async () => {
 const startSession = async (user) => {
   const now = new Date();
   user.presence = user.presence || {};
+  const wasOnline = !!(user.presence.online && user.presence.sessionId);
   // A second device joins the open session rather than ending the first.
-  if (!user.presence.online || !user.presence.sessionId) user.presence.sessionId = crypto.randomBytes(16).toString('hex');
+  if (!wasOnline) user.presence.sessionId = crypto.randomBytes(16).toString('hex');
   user.presence.online = true;
   user.presence.availability = user.presence.availability || 'available';
   user.presence.lastActiveAt = now;
   user.presence.lastSeenAt = now;
   user.lastLoginAt = now;
   await user.save();
+  if (!wasOnline) await recordLogin(user._id, now);
   if (user.role === 'salesperson') await claimWaitingLeads();
   return user.presence.sessionId;
 };
@@ -107,7 +110,11 @@ const WHY = {
 
 const endSession = async (user, reason) => {
   if (!user.presence?.online) return 0;
+  // An idle sign-out really happened when activity stopped, not when it was noticed.
+  const at = reason === 'inactive' && user.presence.lastActiveAt ? user.presence.lastActiveAt : new Date();
+  await recordLogout(user, reason, at);
   user.presence.online = false;
+  user.presence.idleSince = undefined;
   user.presence.sessionId = undefined;
   user.presence.loggedOutAt = new Date();
   user.presence.logoutReason = reason;
