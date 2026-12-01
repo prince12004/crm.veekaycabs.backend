@@ -80,7 +80,11 @@ const LeadSchema = new mongoose.Schema({
   bookingReference: { type: String, trim: true },
 
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'CrmUser' }, // who manually created it, if applicable
+  // Soft delete: the lead leaves every list and count but stays in the database
+  // with its activity history.
   isDeleted: { type: Boolean, default: false },
+  deletedAt: { type: Date },
+  deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'CrmUser' },
 
   externalRef: { type: String, index: true, sparse: true, unique: true },
 }, { timestamps: true });

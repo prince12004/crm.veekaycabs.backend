@@ -423,6 +423,26 @@ const getLostLeads = async (req, res) => {
   }
 };
 
+// DELETE /api/leads/:id — Super Admin only. Soft delete: hidden from every
+// list, count and assignment, while the record and its timeline are kept.
+const deleteLead = async (req, res) => {
+  try {
+    const lead = await Lead.findOneAndUpdate(
+      { _id: req.params.id, isDeleted: { $ne: true } },
+      {
+        $set: { isDeleted: true, deletedAt: new Date(), deletedBy: req.crmUser._id, awaitingSalesperson: false, slaDeadline: null },
+      },
+      { new: true }
+    );
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    await log(lead._id, 'note', { message: `Lead deleted by ${req.crmUser.name}`, by: req.crmUser._id });
+    return res.json({ success: true, message: 'Lead deleted' });
+  } catch (error) {
+    console.error('crm deleteLead error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete lead' });
+  }
+};
+
 module.exports = {
-  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads,
+  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead,
 };
