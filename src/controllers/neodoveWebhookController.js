@@ -2,6 +2,7 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const { autoAssignLead } = require('../services/assignmentService');
 const { notifyAdminNewLead } = require('../services/whatsapp');
+const { intakeLead } = require('../services/leadIntake');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -77,8 +78,6 @@ const receiveNeodoveLead = async (req, res) => {
       }
     }
 
-    const duplicateOf = await Lead.findOne({ mobile, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
-
     const notesParts = [
       message || null,
       callStatus ? `Call status: ${callStatus}` : null,
@@ -87,25 +86,27 @@ const receiveNeodoveLead = async (req, res) => {
       recordingUrl ? `Recording: ${recordingUrl}` : null,
     ].filter(Boolean);
 
-    const lead = await Lead.create({
-      leadCode: await generateLeadCode(),
-      name, mobile, email,
-      source: mapSource(rawSource),
-      notes: notesParts.join(' · '),
-      isDuplicate: !!duplicateOf,
-      duplicateOfLead: duplicateOf?._id,
-      externalRef,
+    const { lead, merged } = await intakeLead(mobile, { name, email, via: 'NeoDove', details: notesParts.join(' · ') }, async (duplicateOf) => {
+      const created = await Lead.create({
+        leadCode: await generateLeadCode(),
+        name, mobile, email,
+        source: mapSource(rawSource),
+        notes: notesParts.join(' · '),
+        isDuplicate: !!duplicateOf,
+        duplicateOfLead: duplicateOf?._id,
+        externalRef,
+      });
+      await LeadActivity.create({
+        leadId: created._id,
+        type: 'note',
+        message: `Lead captured automatically via NeoDove (original source: ${rawSource || 'unspecified'})`,
+      });
+      await autoAssignLead(created);
+      notifyAdminNewLead(created).catch(() => {});
+      return created;
     });
 
-    await LeadActivity.create({
-      leadId: lead._id,
-      type: 'note',
-      message: `Lead captured automatically via NeoDove (original source: ${rawSource || 'unspecified'})`,
-    });
-    await autoAssignLead(lead);
-    notifyAdminNewLead(lead).catch(() => {});
-
-    return res.status(201).json({ success: true, data: { leadCode: lead.leadCode } });
+    return res.status(merged ? 200 : 201).json({ success: true, data: { leadCode: lead.leadCode, merged } });
   } catch (error) {
     // Duplicate externalRef slipping through a race (two retries landing
     // at the same instant) — treat as success, not a failure to report back.

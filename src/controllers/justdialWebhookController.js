@@ -2,6 +2,7 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const { autoAssignLead } = require('../services/assignmentService');
 const { notifyAdminNewLead } = require('../services/whatsapp');
+const { intakeLead } = require('../services/leadIntake');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -40,22 +41,22 @@ const receiveJustdialLead = async (req, res) => {
     const email = pick(body, 'email', 'Email');
     const message = pick(body, 'message', 'query', 'enquiry', 'Enquiry', 'requirement', 'Message');
 
-    const duplicateOf = await Lead.findOne({ mobile, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
-
-    const lead = await Lead.create({
-      leadCode: await generateLeadCode(),
-      name, mobile, email,
-      source: 'JustDial',
-      notes: message,
-      isDuplicate: !!duplicateOf,
-      duplicateOfLead: duplicateOf?._id,
+    const { lead, merged } = await intakeLead(mobile, { name, email, via: 'JustDial', details: message }, async (duplicateOf) => {
+      const created = await Lead.create({
+        leadCode: await generateLeadCode(),
+        name, mobile, email,
+        source: 'JustDial',
+        notes: message,
+        isDuplicate: !!duplicateOf,
+        duplicateOfLead: duplicateOf?._id,
+      });
+      await LeadActivity.create({ leadId: created._id, type: 'note', message: 'Lead captured automatically from JustDial' });
+      await autoAssignLead(created);
+      notifyAdminNewLead(created).catch(() => {});
+      return created;
     });
 
-    await LeadActivity.create({ leadId: lead._id, type: 'note', message: 'Lead captured automatically from JustDial' });
-    await autoAssignLead(lead);
-    notifyAdminNewLead(lead).catch(() => {});
-
-    return res.status(201).json({ success: true, data: { leadCode: lead.leadCode } });
+    return res.status(merged ? 200 : 201).json({ success: true, data: { leadCode: lead.leadCode, merged } });
   } catch (error) {
     console.error('crm receiveJustdialLead error:', error);
     return res.status(500).json({ success: false, message: 'Failed to process lead' });

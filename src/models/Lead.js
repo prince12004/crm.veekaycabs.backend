@@ -79,6 +79,19 @@ const LeadSchema = new mongoose.Schema({
   // created in the main admin, or automatically once conversion is wired up.
   bookingReference: { type: String, trim: true },
 
+  // Filled in automatically when the customer books on the main site, even
+  // days or weeks after the enquiry (jobs/bookingMatcher).
+  booking: {
+    id: { type: mongoose.Schema.Types.ObjectId },
+    bookingId: String,
+    bookedAt: Date,
+    status: String,
+    amount: Number,
+    daysAfterEnquiry: Number,
+    matchedAt: Date,
+  },
+  convertedAt: { type: Date },
+
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'CrmUser' }, // who manually created it, if applicable
   // Soft delete: the lead leaves every list and count but stays in the database
   // with its activity history.

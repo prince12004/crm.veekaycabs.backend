@@ -6,6 +6,7 @@ const { MainUser, MainBooking } = require('../models/MainSiteRefs');
 const { autoAssignLead, SLA_MINUTES } = require('../services/assignmentService');
 const { notifyAdminLeadInterested } = require('../services/whatsapp');
 const { isAllowedLeadType } = require('./leadTypesController');
+const { intakeLead } = require('../services/leadIntake');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -232,11 +233,14 @@ const getLeadById = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Lost leads are managed by Super Admin' });
     }
 
+    // Same customer whatever the format: +91 98100 00000 and 9810000000 match.
+    const key = mobileKey(lead.mobile);
+    const sameMobile = key.length === 10 ? { mobile: { $regex: `${key}$` } } : { mobile: lead.mobile };
     const [activities, otherLeads, mainUser] = await Promise.all([
       LeadActivity.find({ leadId: lead._id }).populate('by', 'name').sort({ createdAt: -1 }),
-      Lead.find({ mobile: lead.mobile, _id: { $ne: lead._id }, isDeleted: { $ne: true } })
+      Lead.find({ ...sameMobile, _id: { $ne: lead._id }, isDeleted: { $ne: true } })
         .select('leadCode status source createdAt').sort({ createdAt: -1 }),
-      MainUser.findOne({ mobile: lead.mobile }).select('name mobile email'),
+      MainUser.findOne(sameMobile).select('name mobile email'),
     ]);
 
     let pastBookings = [];
@@ -274,36 +278,37 @@ const createLead = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Pick a lead type from the list' });
     }
 
-    // Flag (never silently drop) duplicate submissions from the same number.
-    const duplicateOf = await Lead.findOne({ mobile, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
+    // A customer with an open lead gets this enquiry added to it, not a second lead.
+    const { lead, merged } = await intakeLead(mobile, { name, email, via: 'manual entry', details: notes, by: req.crmUser._id }, async (duplicateOf) => {
+      const created = await Lead.create({
+        leadCode: await generateLeadCode(),
+        name, mobile, alternateMobile, email,
+        source: source || 'Manual',
+        campaign, utm,
+        pickupLocation, dropLocation,
+        travelDate: travelDate || undefined,
+        travelTime, vehicleRequirement, passengers,
+        priority: priority || 'Normal',
+        notes,
+        leadType,
+        isDuplicate: !!duplicateOf,
+        duplicateOfLead: duplicateOf?._id,
+        createdBy: req.crmUser._id,
+      });
 
-    const lead = await Lead.create({
-      leadCode: await generateLeadCode(),
-      name, mobile, alternateMobile, email,
-      source: source || 'Manual',
-      campaign, utm,
-      pickupLocation, dropLocation,
-      travelDate: travelDate || undefined,
-      travelTime, vehicleRequirement, passengers,
-      priority: priority || 'Normal',
-      notes,
-      leadType,
-      isDuplicate: !!duplicateOf,
-      duplicateOfLead: duplicateOf?._id,
-      createdBy: req.crmUser._id,
+      await log(created._id, 'note', { message: 'Lead created', by: req.crmUser._id });
+      if (duplicateOf) {
+        await log(created._id, 'note', {
+          message: `Earlier lead for this number: ${duplicateOf.leadCode}`,
+          meta: { duplicateOfLead: duplicateOf._id },
+        });
+      }
+
+      await autoAssignLead(created);
+      return created;
     });
 
-    await log(lead._id, 'note', { message: 'Lead created', by: req.crmUser._id });
-    if (duplicateOf) {
-      await log(lead._id, 'note', {
-        message: `Possible duplicate of ${duplicateOf.leadCode} (same mobile number)`,
-        meta: { duplicateOfLead: duplicateOf._id },
-      });
-    }
-
-    await autoAssignLead(lead);
-
-    return res.status(201).json({ success: true, data: lead });
+    return res.status(merged ? 200 : 201).json({ success: true, data: lead, merged });
   } catch (error) {
     console.error('crm createLead error:', error);
     return res.status(500).json({ success: false, message: 'Failed to create lead' });

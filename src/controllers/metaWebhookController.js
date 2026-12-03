@@ -2,6 +2,7 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const { autoAssignLead } = require('../services/assignmentService');
 const { notifyAdminNewLead } = require('../services/whatsapp');
+const { intakeLead } = require('../services/leadIntake');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -56,23 +57,24 @@ const handleWebhook = async (req, res) => {
         const mobile = fields.phone_number || '';
         if (!mobile) continue; // can't create a lead without a contactable number
 
-        const duplicateOf = await Lead.findOne({ mobile, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
+        await intakeLead(mobile, { name, email: fields.email, via: 'Meta Ads', details: `form ${form_id}` }, async (duplicateOf) => {
+          const created = await Lead.create({
+            leadCode: await generateLeadCode(),
+            name, mobile,
+            email: fields.email,
+            source: 'Meta Ads',
+            campaign: campaign_id,
+            utm: { campaign: campaign_id, content: ad_id },
+            isDuplicate: !!duplicateOf,
+            duplicateOfLead: duplicateOf?._id,
+            notes: `Meta form: ${form_id}`,
+          });
 
-        const lead = await Lead.create({
-          leadCode: await generateLeadCode(),
-          name, mobile,
-          email: fields.email,
-          source: 'Meta Ads',
-          campaign: campaign_id,
-          utm: { campaign: campaign_id, content: ad_id },
-          isDuplicate: !!duplicateOf,
-          duplicateOfLead: duplicateOf?._id,
-          notes: `Meta form: ${form_id}`,
+          await LeadActivity.create({ leadId: created._id, type: 'note', message: 'Lead captured automatically from Meta Ads' });
+          await autoAssignLead(created);
+          notifyAdminNewLead(created).catch(() => {});
+          return created;
         });
-
-        await LeadActivity.create({ leadId: lead._id, type: 'note', message: 'Lead captured automatically from Meta Ads' });
-        await autoAssignLead(lead);
-        notifyAdminNewLead(lead).catch(() => {});
       }
     }
   } catch (error) {

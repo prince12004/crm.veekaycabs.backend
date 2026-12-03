@@ -18,6 +18,7 @@ const MainBookingSchema = new mongoose.Schema({
   endTime: Date,
   totalAmount: Number,
   status: String,
+  createdAt: Date,
 }, { strict: false, collection: 'bookings' });
 
 const MainUser = mongoose.model('MainUser', MainUserSchema);

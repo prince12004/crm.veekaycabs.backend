@@ -2,6 +2,7 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const { autoAssignLead } = require('../services/assignmentService');
 const { notifyAdminNewLead } = require('../services/whatsapp');
+const { intakeLead } = require('../services/leadIntake');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -41,29 +42,30 @@ const createPublicLead = async (req, res) => {
       });
     }
 
-    const duplicateOf = await Lead.findOne({ mobile, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
+    const { lead } = await intakeLead(mobile, { name, email, via: resolvedSource, details: message }, async (duplicateOf) => {
+      const created = await Lead.create({
+        leadCode: await generateLeadCode(),
+        name, mobile, email,
+        source: resolvedSource,
+        campaign, utm: cleanUtm,
+        pickupLocation, dropLocation,
+        travelDate: travelDate || undefined,
+        vehicleRequirement,
+        notes: message,
+        isDuplicate: !!duplicateOf,
+        duplicateOfLead: duplicateOf?._id,
+      });
 
-    const lead = await Lead.create({
-      leadCode: await generateLeadCode(),
-      name, mobile, email,
-      source: resolvedSource,
-      campaign, utm: cleanUtm,
-      pickupLocation, dropLocation,
-      travelDate: travelDate || undefined,
-      vehicleRequirement,
-      notes: message,
-      isDuplicate: !!duplicateOf,
-      duplicateOfLead: duplicateOf?._id,
+      await LeadActivity.create({
+        leadId: created._id,
+        type: 'note',
+        message: `Lead captured automatically from ${resolvedSource}`,
+      });
+
+      await autoAssignLead(created);
+      notifyAdminNewLead(created).catch(() => {});
+      return created;
     });
-
-    await LeadActivity.create({
-      leadId: lead._id,
-      type: 'note',
-      message: `Lead captured automatically from ${resolvedSource}`,
-    });
-
-    await autoAssignLead(lead);
-    notifyAdminNewLead(lead).catch(() => {});
 
     return res.status(201).json({ success: true, data: { leadCode: lead.leadCode } });
   } catch (error) {

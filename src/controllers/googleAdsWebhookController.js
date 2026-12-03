@@ -2,6 +2,7 @@ const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const { autoAssignLead } = require('../services/assignmentService');
 const { notifyAdminNewLead } = require('../services/whatsapp');
+const { intakeLead } = require('../services/leadIntake');
 
 const generateLeadCode = async () => {
   const count = await Lead.countDocuments();
@@ -52,25 +53,26 @@ const receiveGoogleAdsLead = async (req, res) => {
       .filter((c) => !KNOWN.includes(c.column_id) && c.string_value)
       .map((c) => `${c.column_name || c.column_id}: ${c.string_value}`);
 
-    const duplicateOf = await Lead.findOne({ mobile, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
+    const { lead, merged } = await intakeLead(mobile, { name, email, via: 'Google Lead Form', details: extras.join(' · ') }, async (duplicateOf) => {
+      const created = await Lead.create({
+        leadCode: await generateLeadCode(),
+        name, mobile, email,
+        pickupLocation: city,
+        notes: extras.length ? extras.join('\n') : undefined,
+        source: 'Google Ads',
+        campaign: body.campaign_id,
+        utm: { source: 'google', campaign: body.campaign_id, gclid: body.gcl_id },
+        isDuplicate: !!duplicateOf,
+        duplicateOfLead: duplicateOf?._id,
+      });
 
-    const lead = await Lead.create({
-      leadCode: await generateLeadCode(),
-      name, mobile, email,
-      pickupLocation: city,
-      notes: extras.length ? extras.join('\n') : undefined,
-      source: 'Google Ads',
-      campaign: body.campaign_id,
-      utm: { source: 'google', campaign: body.campaign_id, gclid: body.gcl_id },
-      isDuplicate: !!duplicateOf,
-      duplicateOfLead: duplicateOf?._id,
+      await LeadActivity.create({ leadId: created._id, type: 'note', message: 'Lead captured automatically from Google Lead Form' });
+      await autoAssignLead(created);
+      notifyAdminNewLead(created).catch(() => {});
+      return created;
     });
 
-    await LeadActivity.create({ leadId: lead._id, type: 'note', message: 'Lead captured automatically from Google Lead Form' });
-    await autoAssignLead(lead);
-    notifyAdminNewLead(lead).catch(() => {});
-
-    return res.status(200).json({ success: true, data: { leadCode: lead.leadCode } });
+    return res.status(200).json({ success: true, data: { leadCode: lead.leadCode, merged } });
   } catch (error) {
     console.error('crm receiveGoogleAdsLead error:', error);
     return res.status(500).json({ success: false, message: 'Failed to process lead' });
