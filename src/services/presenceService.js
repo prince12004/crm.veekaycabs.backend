@@ -16,6 +16,7 @@ const UNTOUCHED_OPEN_LEAD = {
   isDeleted: { $ne: true },
   firstActionAt: null,
   status: { $in: ['New', 'Assigned'] },
+  returningCustomer: { $ne: true },
 };
 
 const giveLeadTo = async (lead, owner, { message, reason, by }) => {

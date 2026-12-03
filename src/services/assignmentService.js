@@ -1,5 +1,6 @@
 const CrmUser = require('../models/CrmUser');
 const LeadActivity = require('../models/LeadActivity');
+const Lead = require('../models/Lead');
 
 // Time a salesperson has to log a call or WhatsApp before the lead moves on.
 const SLA_MINUTES = 30;
@@ -31,10 +32,50 @@ const pickNextSalesperson = async (excludeId) => {
   return CrmUser.findOne(filter).sort({ lastAssignedAt: 1 });
 };
 
+// The salesperson who last handled this customer's number, if still on the team.
+const previousSalesperson = async (lead) => {
+  const key = String(lead.mobile || '').replace(/\D/g, '').slice(-10);
+  const earlier = await Lead.find({
+    mobile: key.length === 10 ? { $regex: `${key}$` } : lead.mobile,
+    _id: { $ne: lead._id },
+    isDeleted: { $ne: true },
+    assignedTo: { $ne: null },
+  }).sort({ createdAt: -1 }).limit(20).select('assignedTo');
+  for (const old of earlier) {
+    const owner = await CrmUser.findOne({ _id: old.assignedTo, role: 'salesperson', isActive: true });
+    if (owner) return owner;
+  }
+  return null;
+};
+
+// A returning customer goes back to their own salesperson, even if that person
+// is offline right now. No SLA timer, so it is never moved to someone else.
+const giveBackTo = async (lead, owner) => {
+  lead.assignedTo = owner._id;
+  lead.assignedAt = new Date();
+  lead.slaDeadline = null;
+  lead.slaBreached = false;
+  lead.firstActionAt = null;
+  lead.awaitingSalesperson = false;
+  lead.returningCustomer = true;
+  if (lead.status === 'New') lead.status = 'Assigned';
+  await lead.save();
+  await LeadActivity.create({
+    leadId: lead._id,
+    type: 'assignment',
+    message: `Returning customer — assigned back to ${owner.name}`,
+    meta: { to: owner._id, strategy: 'returning_customer' },
+  });
+  return owner;
+};
+
 // Shared by every lead-creation path (manual, website form, Meta webhook,
 // and any future source) so Round Robin behaves identically everywhere —
 // one place to change the assignment strategy later (SRS section 16).
 const autoAssignLead = async (lead) => {
+  const previous = await previousSalesperson(lead);
+  if (previous) return giveBackTo(lead, previous);
+
   let candidate = await pickNextSalesperson();
   let fallback = false;
   if (!candidate) {

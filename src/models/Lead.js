@@ -70,6 +70,8 @@ const LeadSchema = new mongoose.Schema({
   // Parked with Super Admin because no salesperson was available; handed out
   // automatically as soon as one is (services/presenceService.claimWaitingLeads).
   awaitingSalesperson: { type: Boolean, default: false },
+  // Came back after an earlier lead; stays with that salesperson.
+  returningCustomer: { type: Boolean, default: false },
 
   isDuplicate: { type: Boolean, default: false },
   duplicateOfLead: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead' },
