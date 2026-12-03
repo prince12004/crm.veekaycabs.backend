@@ -46,6 +46,15 @@ const MOBILE_KEY_EXPR = {
   },
 };
 
+// createdAt range for a calendar day in India: 0 = today, 1 = yesterday.
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const istDay = (daysAgo) => {
+  const start = Math.floor((Date.now() + IST_OFFSET_MS) / DAY_MS - daysAgo) * DAY_MS - IST_OFFSET_MS;
+  return { $gte: new Date(start), $lt: new Date(start + DAY_MS) };
+};
+const DAYS = { today: 0, yesterday: 1 };
+
 // Leads a user may see for one customer: Super Admin sees all (Lost too); a
 // salesperson only their own leads that aren't Lost.
 const customerScope = (user) => (user.role === 'super_admin'
@@ -59,7 +68,7 @@ const getAllLeads = async (req, res) => {
   try {
     const {
       status, source, search, page = 1, limit = 20, assignedTo, followUpDue, contacted, slaBreached, leadType,
-      groupByCustomer,
+      groupByCustomer, day,
     } = req.query;
     const filter = { ...ACTIVE_LEAD };
 
@@ -86,8 +95,17 @@ const getAllLeads = async (req, res) => {
     const parsedLimit = Math.max(parseInt(limit) || 20, 1);
     const parsedPage = Math.max(parseInt(page) || 1, 1);
 
+    // Totals for the day tabs, under the same filters but without the day itself.
+    const [all, today, yesterday] = await Promise.all([
+      Lead.countDocuments(filter),
+      Lead.countDocuments({ ...filter, createdAt: istDay(0) }),
+      Lead.countDocuments({ ...filter, createdAt: istDay(1) }),
+    ]);
+    const dayCounts = { all, today, yesterday };
+    if (Object.prototype.hasOwnProperty.call(DAYS, day)) filter.createdAt = istDay(DAYS[day]);
+
     if (groupByCustomer === 'true') {
-      return res.json(await customerGroupedPage(req.crmUser, filter, parsedPage, parsedLimit));
+      return res.json({ ...(await customerGroupedPage(req.crmUser, filter, parsedPage, parsedLimit)), dayCounts });
     }
 
     const [total, leads] = await Promise.all([
@@ -103,6 +121,7 @@ const getAllLeads = async (req, res) => {
       success: true,
       data: leads,
       total,
+      dayCounts,
       page: parsedPage,
       pages: Math.max(Math.ceil(total / parsedLimit), 1),
     });
