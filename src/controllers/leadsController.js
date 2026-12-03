@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Lead = require('../models/Lead');
 const LeadActivity = require('../models/LeadActivity');
 const CrmUser = require('../models/CrmUser');
@@ -20,6 +21,36 @@ const escapeRegex = (value) => value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 // list and count leaves them out.
 const ACTIVE_LEAD = { isDeleted: { $ne: true }, status: { $ne: 'Lost' } };
 
+// One customer = one mobile number, compared on its last 10 digits so
+// "+91 98765 43210" and "9876543210" are the same person.
+const mobileKey = (value) => String(value || '').replace(/\D/g, '').slice(-10);
+const MOBILE_KEY_EXPR = {
+  $let: {
+    vars: {
+      d: {
+        $reduce: {
+          input: { $regexFindAll: { input: { $toString: { $ifNull: ['$mobile', ''] } }, regex: /\d/ } },
+          initialValue: '',
+          in: { $concat: ['$$value', '$$this.match'] },
+        },
+      },
+    },
+    in: {
+      $cond: [
+        { $gt: [{ $strLenCP: '$$d' }, 10] },
+        { $substrCP: ['$$d', { $subtract: [{ $strLenCP: '$$d' }, 10] }, 10] },
+        '$$d',
+      ],
+    },
+  },
+};
+
+// Leads a user may see for one customer: Super Admin sees all (Lost too); a
+// salesperson only their own leads that aren't Lost.
+const customerScope = (user) => (user.role === 'super_admin'
+  ? { isDeleted: { $ne: true } }
+  : { isDeleted: { $ne: true }, status: { $ne: 'Lost' }, assignedTo: user._id });
+
 // GET /api/leads — Super Admin sees everything (with filters); a
 // salesperson only ever sees their own assigned leads, regardless of any
 // assignedTo filter they try to pass — enforced server-side, not just hidden in the UI.
@@ -27,13 +58,17 @@ const getAllLeads = async (req, res) => {
   try {
     const {
       status, source, search, page = 1, limit = 20, assignedTo, followUpDue, contacted, slaBreached, leadType,
+      groupByCustomer,
     } = req.query;
     const filter = { ...ACTIVE_LEAD };
 
     if (req.crmUser.role === 'salesperson') {
       filter.assignedTo = req.crmUser._id;
     } else if (assignedTo) {
-      filter.assignedTo = assignedTo === 'unassigned' ? null : assignedTo;
+      // Cast here: the grouped view runs an aggregation, which doesn't cast for us.
+      if (assignedTo === 'unassigned') filter.assignedTo = null;
+      else if (mongoose.isValidObjectId(assignedTo)) filter.assignedTo = new mongoose.Types.ObjectId(String(assignedTo));
+      else return res.status(400).json({ success: false, message: 'Invalid assignedTo' });
     }
 
     if (status && status !== 'Lost') filter.status = status;
@@ -49,6 +84,10 @@ const getAllLeads = async (req, res) => {
 
     const parsedLimit = Math.max(parseInt(limit) || 20, 1);
     const parsedPage = Math.max(parseInt(page) || 1, 1);
+
+    if (groupByCustomer === 'true') {
+      return res.json(await customerGroupedPage(req.crmUser, filter, parsedPage, parsedLimit));
+    }
 
     const [total, leads] = await Promise.all([
       Lead.countDocuments(filter),
@@ -69,6 +108,82 @@ const getAllLeads = async (req, res) => {
   } catch (error) {
     console.error('crm getAllLeads error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load leads' });
+  }
+};
+
+// One row per customer: their newest lead matching the filters, with how many
+// leads they have in total (within what this user may see).
+const customerGroupedPage = async (user, filter, page, limit) => {
+  const [result] = await Lead.aggregate([
+    { $match: filter },
+    { $addFields: { mobileKey: MOBILE_KEY_EXPR } },
+    { $sort: { createdAt: -1 } },
+    { $group: { _id: '$mobileKey', lead: { $first: '$$ROOT' }, matched: { $sum: 1 } } },
+    { $sort: { 'lead.createdAt': -1 } },
+    {
+      $facet: {
+        customers: [{ $count: 'n' }],
+        leads: [{ $group: { _id: null, n: { $sum: '$matched' } } }],
+        rows: [{ $skip: (page - 1) * limit }, { $limit: limit }],
+      },
+    },
+  ]);
+  const rows = result.rows || [];
+  const keys = rows.map((r) => r._id);
+
+  const [owners, totals] = await Promise.all([
+    CrmUser.find({ _id: { $in: rows.map((r) => r.lead.assignedTo).filter(Boolean) } }).select('name email'),
+    Lead.aggregate([
+      { $match: customerScope(user) },
+      { $addFields: { mobileKey: MOBILE_KEY_EXPR } },
+      { $match: { mobileKey: { $in: keys } } },
+      { $group: { _id: '$mobileKey', n: { $sum: 1 } } },
+    ]),
+  ]);
+  const ownerById = new Map(owners.map((o) => [String(o._id), o]));
+  const totalByKey = new Map(totals.map((t) => [t._id, t.n]));
+
+  const customers = result.customers[0]?.n || 0;
+  return {
+    success: true,
+    data: rows.map((r) => ({
+      ...r.lead,
+      assignedTo: r.lead.assignedTo ? ownerById.get(String(r.lead.assignedTo)) || null : null,
+      customerKey: r._id,
+      customerLeadCount: totalByKey.get(r._id) || r.matched,
+    })),
+    total: customers,
+    totalLeads: result.leads[0]?.n || 0,
+    page,
+    pages: Math.max(Math.ceil(customers / limit), 1),
+  };
+};
+
+// GET /api/leads/customer/:mobile — every lead for one customer, newest first.
+const getCustomerLeads = async (req, res) => {
+  try {
+    const key = mobileKey(req.params.mobile);
+    if (key.length < 6) return res.status(400).json({ success: false, message: 'Invalid mobile number' });
+    const leads = await Lead.aggregate([
+      { $match: customerScope(req.crmUser) },
+      { $addFields: { mobileKey: MOBILE_KEY_EXPR } },
+      { $match: { mobileKey: key } },
+      { $sort: { createdAt: -1 } },
+      { $project: { mobileKey: 0, utm: 0 } },
+    ]);
+    const owners = await CrmUser.find({ _id: { $in: leads.map((l) => l.assignedTo).filter(Boolean) } }).select('name');
+    const ownerById = new Map(owners.map((o) => [String(o._id), o]));
+    return res.json({
+      success: true,
+      data: {
+        mobile: key,
+        name: leads[0]?.name || null,
+        leads: leads.map((l) => ({ ...l, assignedTo: l.assignedTo ? ownerById.get(String(l.assignedTo)) || null : null })),
+      },
+    });
+  } catch (error) {
+    console.error('crm getCustomerLeads error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load customer leads' });
   }
 };
 
@@ -445,4 +560,5 @@ const deleteLead = async (req, res) => {
 
 module.exports = {
   getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead,
+  getCustomerLeads,
 };
