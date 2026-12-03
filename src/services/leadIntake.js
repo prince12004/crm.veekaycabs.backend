@@ -48,10 +48,10 @@ const findLatestLead = (mobile) => Lead.findOne({ ...mobileFilter(mobile), isDel
 
 // Records a repeat enquiry on the open lead and fills in anything it was missing.
 const addRepeatEnquiry = async (lead, { name, email, via, details, by }) => {
-  const set = {};
+  const set = { lastEnquiryAt: new Date() };
   if (name && PLACEHOLDER_NAME.test(lead.name) && !PLACEHOLDER_NAME.test(name)) set.name = name;
   if (email && !lead.email) set.email = email;
-  if (Object.keys(set).length) await Lead.updateOne({ _id: lead._id }, { $set: set });
+  await Lead.updateOne({ _id: lead._id }, { $set: set });
   await LeadActivity.create({
     leadId: lead._id,
     type: 'note',

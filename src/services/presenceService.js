@@ -120,11 +120,13 @@ const endSession = async (user, reason) => {
   user.presence.loggedOutAt = new Date();
   user.presence.logoutReason = reason;
   await user.save();
-  return user.role === 'salesperson' ? releaseLeads(user, WHY[reason] || 'went offline') : 0;
+  // Logging out or going idle keeps the leads; only the 30-minute SLA moves them
+  // (jobs/slaWatcher). A deactivated salesperson is gone, so theirs move now.
+  return user.role === 'salesperson' && reason === 'deactivated' ? releaseLeads(user, WHY[reason]) : 0;
 };
 
 // Every minute: sign out salespersons idle past the limit or whose CRM tab is
-// gone, move their untouched leads, then hand out anything still waiting.
+// gone, then hand out anything still waiting for a salesperson.
 const sweepPresence = async () => {
   const now = new Date();
   const gone = await CrmUser.find({

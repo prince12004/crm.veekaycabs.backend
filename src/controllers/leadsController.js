@@ -54,6 +54,13 @@ const istDay = (daysAgo) => {
   return { $gte: new Date(start), $lt: new Date(start + DAY_MS) };
 };
 const DAYS = { today: 0, yesterday: 1 };
+// A lead belongs to a day if it was created then or the customer got in touch again then.
+const onDay = (filter, daysAgo) => ({
+  ...filter,
+  $and: [{ $or: [{ createdAt: istDay(daysAgo) }, { lastEnquiryAt: istDay(daysAgo) }] }],
+});
+// Newest contact first: a repeat call brings an older lead back to the top.
+const LATEST_CONTACT = { $addFields: { latestAt: { $ifNull: ['$lastEnquiryAt', '$createdAt'] } } };
 
 // Leads a user may see for one customer: Super Admin sees all (Lost too); a
 // salesperson only their own leads that aren't Lost.
@@ -98,11 +105,11 @@ const getAllLeads = async (req, res) => {
     // Totals for the day tabs, under the same filters but without the day itself.
     const [all, today, yesterday] = await Promise.all([
       Lead.countDocuments(filter),
-      Lead.countDocuments({ ...filter, createdAt: istDay(0) }),
-      Lead.countDocuments({ ...filter, createdAt: istDay(1) }),
+      Lead.countDocuments(onDay(filter, 0)),
+      Lead.countDocuments(onDay(filter, 1)),
     ]);
     const dayCounts = { all, today, yesterday };
-    if (Object.prototype.hasOwnProperty.call(DAYS, day)) filter.createdAt = istDay(DAYS[day]);
+    if (Object.prototype.hasOwnProperty.call(DAYS, day)) Object.assign(filter, onDay(filter, DAYS[day]));
 
     if (groupByCustomer === 'true') {
       return res.json({ ...(await customerGroupedPage(req.crmUser, filter, parsedPage, parsedLimit)), dayCounts });
@@ -110,11 +117,14 @@ const getAllLeads = async (req, res) => {
 
     const [total, leads] = await Promise.all([
       Lead.countDocuments(filter),
-      Lead.find(filter)
-        .populate('assignedTo', 'name email')
-        .sort({ createdAt: -1 })
-        .skip((parsedPage - 1) * parsedLimit)
-        .limit(parsedLimit),
+      Lead.aggregate([
+        { $match: filter },
+        LATEST_CONTACT,
+        { $sort: { latestAt: -1, _id: -1 } },
+        { $skip: (parsedPage - 1) * parsedLimit },
+        { $limit: parsedLimit },
+        { $project: { latestAt: 0 } },
+      ]).then((rows) => Lead.populate(rows, { path: 'assignedTo', select: 'name email', model: CrmUser })),
     ]);
 
     return res.json({
@@ -137,9 +147,10 @@ const customerGroupedPage = async (user, filter, page, limit) => {
   const [result] = await Lead.aggregate([
     { $match: filter },
     { $addFields: { mobileKey: MOBILE_KEY_EXPR } },
-    { $sort: { createdAt: -1 } },
+    LATEST_CONTACT,
+    { $sort: { latestAt: -1, _id: -1 } },
     { $group: { _id: '$mobileKey', lead: { $first: '$$ROOT' }, matched: { $sum: 1 } } },
-    { $sort: { 'lead.createdAt': -1 } },
+    { $sort: { 'lead.latestAt': -1, 'lead._id': -1 } },
     {
       $facet: {
         customers: [{ $count: 'n' }],

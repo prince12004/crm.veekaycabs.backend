@@ -67,6 +67,9 @@ const LeadSchema = new mongoose.Schema({
 
   nextFollowUpAt: { type: Date },
 
+  // When the customer last got in touch again; lists put the latest first.
+  lastEnquiryAt: { type: Date },
+
   // Parked with Super Admin because no salesperson was available; handed out
   // automatically as soon as one is (services/presenceService.claimWaitingLeads).
   awaitingSalesperson: { type: Boolean, default: false },
