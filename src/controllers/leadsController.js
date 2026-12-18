@@ -593,7 +593,38 @@ const deleteLead = async (req, res) => {
   }
 };
 
+// PATCH /api/leads/:id/lost — Super Admin only. Moves a lead straight to Lost
+// from wherever it is listed. A reason is required, as for any Lost status.
+const markLeadLost = async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+    if (!reason) return res.status(400).json({ success: false, message: 'A reason is required to mark this lead "Lost"' });
+    const lead = await Lead.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    if (lead.status === 'Lost') return res.status(409).json({ success: false, message: 'This lead is already Lost' });
+
+    const prevStatus = lead.status;
+    lead.status = 'Lost';
+    lead.reason = reason;
+    // A lost lead must not keep counting down an SLA or wait for a salesperson.
+    lead.slaDeadline = null;
+    lead.slaBreached = false;
+    lead.awaitingSalesperson = false;
+    await lead.save();
+    await log(lead._id, 'status_change', {
+      message: `Status changed from "${prevStatus}" to "Lost"`,
+      meta: { from: prevStatus, to: 'Lost', reason },
+      by: req.crmUser._id,
+    });
+    const populated = await Lead.findById(lead._id).populate('assignedTo', 'name email');
+    return res.json({ success: true, data: populated });
+  } catch (error) {
+    console.error('crm markLeadLost error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to mark lead as lost' });
+  }
+};
+
 module.exports = {
   getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead,
-  getCustomerLeads,
+  getCustomerLeads, markLeadLost,
 };
