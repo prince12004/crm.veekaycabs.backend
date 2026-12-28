@@ -664,6 +664,60 @@ const bulkDeleteLostLeads = async (req, res) => {
   }
 };
 
+// POST /api/leads/bulk-lost { ids, reasons, note } — Super Admin only. Marks several
+// leads Lost in one go, the same way markLeadLost does for one (same reasons, same
+// timeline entry per lead). Leads that are already Lost or that turned into a confirmed
+// booking are skipped rather than changed.
+const MAX_BULK_LOST = 200;
+const bulkMarkLost = async (req, res) => {
+  try {
+    const answer = readLostReasons(req.body || {});
+    if (answer.error) return res.status(400).json({ success: false, message: answer.error });
+    const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(String))] : [];
+    if (!ids.length) return res.status(400).json({ success: false, message: 'Select at least one lead' });
+    if (ids.length > MAX_BULK_LOST) {
+      return res.status(400).json({ success: false, message: `Select up to ${MAX_BULK_LOST} leads at a time` });
+    }
+    if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) {
+      return res.status(400).json({ success: false, message: 'Invalid lead selection' });
+    }
+    const leads = await Lead.find({
+      _id: { $in: ids }, isDeleted: { $ne: true }, status: { $nin: ['Lost', 'Booking Confirmed'] },
+    });
+    if (!leads.length) {
+      return res.status(404).json({ success: false, message: 'None of the selected leads can be marked Lost (already Lost or booked)' });
+    }
+    const events = [];
+    for (const lead of leads) {
+      const prevStatus = lead.status;
+      lead.status = 'Lost';
+      lead.reason = answer.text;
+      lead.lostReasons = answer.reasons;
+      // A lost lead must not keep counting down an SLA or wait for a salesperson.
+      lead.slaDeadline = null;
+      lead.slaBreached = false;
+      lead.awaitingSalesperson = false;
+      await lead.save();
+      events.push({
+        leadId: lead._id, type: 'status_change', by: req.crmUser._id,
+        message: `Status changed from "${prevStatus}" to "Lost" (${answer.text})`,
+        meta: { from: prevStatus, to: 'Lost', reason: answer.text, reasons: answer.reasons, bulk: true },
+      });
+    }
+    await LeadActivity.insertMany(events).catch((e) => console.error('bulk lost activity log failed:', e));
+    const skipped = ids.length - leads.length;
+    return res.json({
+      success: true,
+      marked: leads.length,
+      skipped,
+      message: `${leads.length} lead${leads.length === 1 ? '' : 's'} marked Lost${skipped ? `, ${skipped} skipped (already Lost or booked)` : ''}`,
+    });
+  } catch (error) {
+    console.error('crm bulkMarkLost error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to mark leads as lost' });
+  }
+};
+
 // PATCH /api/leads/:id/lost — Super Admin only. Moves a lead straight to Lost
 // from wherever it is listed. A reason is required, as for any Lost status.
 const markLeadLost = async (req, res) => {
@@ -698,5 +752,5 @@ const markLeadLost = async (req, res) => {
 
 module.exports = {
   getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead,
-  getCustomerLeads, markLeadLost, bulkDeleteLostLeads,
+  getCustomerLeads, markLeadLost, bulkDeleteLostLeads, bulkMarkLost,
 };
