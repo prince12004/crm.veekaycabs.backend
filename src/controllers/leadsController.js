@@ -345,6 +345,29 @@ const createLead = async (req, res) => {
   }
 };
 
+// Reads the "why was this lead lost" answer from a request body. New clients send
+// `reasons` (several, from Lead.LOST_REASONS) and an optional `note`; an older client
+// that still sends one free-text `reason` keeps working. Returns
+// { reasons, note, text } or { error }. `text` is the readable one-liner that every
+// list, search and banner already shows as lead.reason.
+const NOTE_MAX = 300;
+const readLostReasons = (body = {}) => {
+  const rawReasons = Array.isArray(body.reasons) ? body.reasons : [];
+  const reasons = [...new Set(rawReasons.map((r) => String(r).trim()).filter(Boolean))];
+  const note = String(body.note || '').trim().slice(0, NOTE_MAX);
+  const legacy = String(body.reason || '').trim().slice(0, NOTE_MAX);
+
+  if (reasons.length > Lead.LOST_REASONS.length) return { error: 'Too many reasons selected' };
+  const unknown = reasons.find((r) => !Lead.LOST_REASONS.includes(r));
+  if (unknown) return { error: `"${unknown}" is not a valid lost reason` };
+  if (!reasons.length && !note && !legacy) return { error: 'Select at least one reason to mark this lead "Lost"' };
+  if (reasons.includes('Other') && !note) return { error: 'Please describe the "Other" reason' };
+
+  const extra = note || (!reasons.length ? legacy : '');
+  const text = [reasons.join(', '), extra].filter(Boolean).join(reasons.length && extra ? ' - ' : '');
+  return { reasons, note: extra, text };
+};
+
 // PUT /api/leads/:id — field edits + status transitions. Status changes to
 // Not Interested/Lost require a reason (SRS 4.1); any status change is
 // logged to the timeline.
@@ -370,12 +393,21 @@ const updateLead = async (req, res) => {
       'travelDate', 'travelTime', 'vehicleRequirement', 'passengers', 'priority',
       'notes', 'nextFollowUpAt', 'bookingReference', 'reason', 'leadType',
     ];
-    editable.forEach((f) => { if (req.body[f] !== undefined) lead[f] = req.body[f]; });
+    const movingToLost = req.body.status === 'Lost' && lead.status !== 'Lost';
+    // Going to Lost: the reason comes from the (multi-select) lost reasons, handled below.
+    editable.filter((f) => !(movingToLost && f === 'reason'))
+      .forEach((f) => { if (req.body[f] !== undefined) lead[f] = req.body[f]; });
 
     const prevStatus = lead.status;
+    let lostAnswer = null;
     if (req.body.status && req.body.status !== prevStatus) {
       const newStatus = req.body.status;
-      if (Lead.REASON_REQUIRED_STATUSES.includes(newStatus) && !req.body.reason && !lead.reason) {
+      if (newStatus === 'Lost') {
+        lostAnswer = readLostReasons(req.body);
+        if (lostAnswer.error) return res.status(400).json({ success: false, message: lostAnswer.error });
+        lead.lostReasons = lostAnswer.reasons;
+        lead.reason = lostAnswer.text;
+      } else if (Lead.REASON_REQUIRED_STATUSES.includes(newStatus) && !req.body.reason && !lead.reason) {
         return res.status(400).json({ success: false, message: `A reason is required to mark this lead "${newStatus}"` });
       }
 
@@ -390,8 +422,8 @@ const updateLead = async (req, res) => {
 
       lead.status = newStatus;
       await log(lead._id, 'status_change', {
-        message: `Status changed from "${prevStatus}" to "${newStatus}"`,
-        meta: { from: prevStatus, to: newStatus, reason: req.body.reason },
+        message: `Status changed from "${prevStatus}" to "${newStatus}"${lostAnswer ? ` (${lostAnswer.text})` : ''}`,
+        meta: { from: prevStatus, to: newStatus, reason: lostAnswer ? lostAnswer.text : req.body.reason, ...(lostAnswer ? { reasons: lostAnswer.reasons } : {}) },
         by: req.crmUser._id,
       });
 
@@ -597,23 +629,24 @@ const deleteLead = async (req, res) => {
 // from wherever it is listed. A reason is required, as for any Lost status.
 const markLeadLost = async (req, res) => {
   try {
-    const reason = String(req.body?.reason || '').trim().slice(0, 300);
-    if (!reason) return res.status(400).json({ success: false, message: 'A reason is required to mark this lead "Lost"' });
+    const answer = readLostReasons(req.body || {});
+    if (answer.error) return res.status(400).json({ success: false, message: answer.error });
     const lead = await Lead.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
     if (lead.status === 'Lost') return res.status(409).json({ success: false, message: 'This lead is already Lost' });
 
     const prevStatus = lead.status;
     lead.status = 'Lost';
-    lead.reason = reason;
+    lead.reason = answer.text;
+    lead.lostReasons = answer.reasons;
     // A lost lead must not keep counting down an SLA or wait for a salesperson.
     lead.slaDeadline = null;
     lead.slaBreached = false;
     lead.awaitingSalesperson = false;
     await lead.save();
     await log(lead._id, 'status_change', {
-      message: `Status changed from "${prevStatus}" to "Lost"`,
-      meta: { from: prevStatus, to: 'Lost', reason },
+      message: `Status changed from "${prevStatus}" to "Lost" (${answer.text})`,
+      meta: { from: prevStatus, to: 'Lost', reason: answer.text, reasons: answer.reasons },
       by: req.crmUser._id,
     });
     const populated = await Lead.findById(lead._id).populate('assignedTo', 'name email');

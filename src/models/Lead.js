@@ -30,6 +30,22 @@ const SUPER_ADMIN_REVIEW_STATUSES = [...ESCALATION_STATUSES, 'Interested'];
 // Statuses that require a reason before they can be saved (SRS 4.1).
 const REASON_REQUIRED_STATUSES = [...ESCALATION_STATUSES, 'Lost'];
 
+// Reasons Super Admin / salespersons can tick when a lead is Lost. A lead can have
+// several. Keep in sync with client/lib/leadOptions.ts (LOST_REASONS). 'Other' needs a note.
+const LOST_REASONS = [
+  'Price too high',
+  'Security deposit too high',
+  'Car not available',
+  'Wanted a different car',
+  'Booked with a competitor',
+  'Not responding',
+  'Just enquiring, not planning to book',
+  'Travel plan changed or cancelled',
+  'Documents or licence issue',
+  'Pickup / delivery location not served',
+  'Other',
+];
+
 const LeadSchema = new mongoose.Schema({
   leadCode: { type: String, unique: true }, // e.g. VK-10001, human-facing ID
   name: { type: String, required: true, trim: true },
@@ -55,7 +71,8 @@ const LeadSchema = new mongoose.Schema({
   // A category name from crm_lead_types, set by the lead's salesperson or Super Admin.
   leadType: { type: String, trim: true, maxlength: 60 },
   priority: { type: String, enum: ['Low', 'Normal', 'High'], default: 'Normal' },
-  reason: { type: String, trim: true }, // required when status is Not Interested/Lost
+  reason: { type: String, trim: true }, // required when status is Not Interested/Lost. For Lost: the ticked reasons + note, as readable text
+  lostReasons: [{ type: String, trim: true, maxlength: 80 }], // the ticked LOST_REASONS (several allowed)
   notes: { type: String, trim: true },
 
   assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: 'CrmUser' },
@@ -116,6 +133,7 @@ LeadSchema.statics.STATUSES = LEAD_STATUSES;
 LeadSchema.statics.ACTIVE_STATUSES = ACTIVE_STATUSES;
 LeadSchema.statics.SOURCES = LEAD_SOURCES;
 LeadSchema.statics.REASON_REQUIRED_STATUSES = REASON_REQUIRED_STATUSES;
+LeadSchema.statics.LOST_REASONS = LOST_REASONS;
 LeadSchema.statics.ESCALATION_STATUSES = ESCALATION_STATUSES;
 LeadSchema.statics.SUPER_ADMIN_REVIEW_STATUSES = SUPER_ADMIN_REVIEW_STATUSES;
 
