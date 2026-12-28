@@ -625,6 +625,45 @@ const deleteLead = async (req, res) => {
   }
 };
 
+// POST /api/leads/bulk-delete { ids } — Super Admin only. Soft-deletes several Lost
+// leads in one go, the same way deleteLead does for one: hidden everywhere, record and
+// timeline kept. Only leads that are currently Lost are touched, so a stray id for an
+// open lead is skipped rather than deleted.
+const MAX_BULK_DELETE = 200;
+const bulkDeleteLostLeads = async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(String))] : [];
+    if (!ids.length) return res.status(400).json({ success: false, message: 'Select at least one lead' });
+    if (ids.length > MAX_BULK_DELETE) {
+      return res.status(400).json({ success: false, message: `Select up to ${MAX_BULK_DELETE} leads at a time` });
+    }
+    if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) {
+      return res.status(400).json({ success: false, message: 'Invalid lead selection' });
+    }
+    const found = (await Lead.find({ _id: { $in: ids }, status: 'Lost', isDeleted: { $ne: true } }).select('_id').lean()).map((l) => l._id);
+    if (!found.length) {
+      return res.status(404).json({ success: false, message: 'None of the selected leads are in Lost Leads any more' });
+    }
+    await Lead.updateMany(
+      { _id: { $in: found } },
+      { $set: { isDeleted: true, deletedAt: new Date(), deletedBy: req.crmUser._id, awaitingSalesperson: false, slaDeadline: null } }
+    );
+    await LeadActivity.insertMany(found.map((leadId) => ({
+      leadId, type: 'note', message: `Lead deleted by ${req.crmUser.name} (bulk delete)`, by: req.crmUser._id,
+    }))).catch((e) => console.error('bulk delete activity log failed:', e));
+    const skipped = ids.length - found.length;
+    return res.json({
+      success: true,
+      deleted: found.length,
+      skipped,
+      message: `${found.length} lead${found.length === 1 ? '' : 's'} deleted${skipped ? `, ${skipped} skipped (no longer Lost)` : ''}`,
+    });
+  } catch (error) {
+    console.error('crm bulkDeleteLostLeads error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete leads' });
+  }
+};
+
 // PATCH /api/leads/:id/lost — Super Admin only. Moves a lead straight to Lost
 // from wherever it is listed. A reason is required, as for any Lost status.
 const markLeadLost = async (req, res) => {
@@ -659,5 +698,5 @@ const markLeadLost = async (req, res) => {
 
 module.exports = {
   getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead,
-  getCustomerLeads, markLeadLost,
+  getCustomerLeads, markLeadLost, bulkDeleteLostLeads,
 };

@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const {
-  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead, getCustomerLeads, markLeadLost,
+  getAllLeads, getStats, getLeadById, createLead, updateLead, assignLead, addActivity, getLostLeads, deleteLead, getCustomerLeads, markLeadLost, bulkDeleteLostLeads,
 } = require('../controllers/leadsController');
 const { protect, superAdminOnly } = require('../middleware/auth');
 
@@ -12,6 +12,7 @@ router.get('/lost', superAdminOnly, getLostLeads);
 router.get('/customer/:mobile', getCustomerLeads);
 router.get('/', getAllLeads);
 router.post('/', createLead);
+router.post('/bulk-delete', superAdminOnly, bulkDeleteLostLeads);
 router.get('/:id', getLeadById);
 router.put('/:id', updateLead);
 router.patch('/:id/assign', superAdminOnly, assignLead);
